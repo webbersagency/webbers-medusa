@@ -1,3 +1,4 @@
+export * from './customer/anonymize-customer';
 export * from './note/create-note';
 export * from './note/update-note';
 export * from './promotion-addition/create-always-free-from-promotion';

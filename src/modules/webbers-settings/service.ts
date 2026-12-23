@@ -13,7 +13,7 @@ class WebbersSettingsService extends MedusaService({ FeatureFlag }) {
     this.options_ = options ?? {};
   }
 
-  /** Host-configured extra tables for the customer anonymize routine. */
+  /** Host configuration for the customer anonymize routine. */
   getAnonymizeConfig(): NonNullable<WebbersMedusaOptions['anonymize']> {
     return this.options_.anonymize ?? {};
   }
@@ -23,13 +23,17 @@ class WebbersSettingsService extends MedusaService({ FeatureFlag }) {
     return this.options_.editEmail ?? {};
   }
 
-  /** Returns every known feature key mapped to its enabled state (default ON). */
+  private getDefault(key: string): boolean {
+    return this.options_.features?.[key as WebbersFeatureKey] ?? DEFAULT_FEATURE_ENABLED;
+  }
+
+  /** Returns every known feature key mapped to its enabled state. */
   async getFlags(): Promise<Record<string, boolean>> {
     const rows = await this.listFeatureFlags({});
 
     const map: Record<string, boolean> = {};
     for (const key of WEBBERS_FEATURE_KEYS) {
-      map[key] = DEFAULT_FEATURE_ENABLED;
+      map[key] = this.getDefault(key);
     }
     for (const row of rows) {
       map[row.key] = row.enabled;
@@ -37,10 +41,10 @@ class WebbersSettingsService extends MedusaService({ FeatureFlag }) {
     return map;
   }
 
-  /** Whether a single feature is enabled (default ON when no row exists). */
+  /** Whether a single feature is enabled (the host default when no row exists). */
   async isEnabled(key: WebbersFeatureKey | string): Promise<boolean> {
     const [existing] = await this.listFeatureFlags({ key });
-    return existing ? existing.enabled : DEFAULT_FEATURE_ENABLED;
+    return existing ? existing.enabled : this.getDefault(key);
   }
 
   /** Upsert a feature flag. */
