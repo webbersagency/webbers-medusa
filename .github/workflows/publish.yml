@@ -1,7 +1,8 @@
-name: Publish to npm
+name: Stage release on npm
 
 # Runs when a GitHub Release is published. Authenticates to npm via Trusted Publishing (OIDC),
 # so no NPM_TOKEN secret is needed — see https://docs.npmjs.com/trusted-publishers
+# A version is only live after a maintainer approves it on npmjs.com, under Staged Packages.
 on:
   release:
     types: [published]
@@ -20,7 +21,6 @@ jobs:
 
       - uses: actions/setup-node@v5
         with:
-          # Trusted Publishing needs npm >= 11.5.1, which ships with Node 24
           node-version: 24
           cache: pnpm
           registry-url: https://registry.npmjs.org
@@ -33,9 +33,12 @@ jobs:
             exit 1
           fi
 
+      # `npm stage` needs npm >= 11.15.0
+      - run: npm install -g npm@^11.15.0
+
       - run: pnpm install --frozen-lockfile
 
       - run: pnpm test
 
       # prepublishOnly runs `medusa plugin:build`; pre-releases go to the `next` dist-tag
-      - run: npm publish ${{ github.event.release.prerelease && '--tag next' || '' }}
+      - run: npm stage publish ${{ github.event.release.prerelease && '--tag next' || '' }}
