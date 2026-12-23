@@ -5,7 +5,7 @@ Quality-of-life admin customizations for Medusa v2, extracted from the Frecious 
 ## Features
 
 - **Notes** — free-text notes on any entity, shown in the admin detail sidebar. Ships customer and order notes (with links + widgets); the generic `note` module, `/admin/note` endpoint and note component are reusable so other plugins can attach notes to their own entities (see "Attaching notes to your own entities").
-- **Anonymize customer** — AVG/GDPR data scrub for a customer across customer, cart and order records, plus any host-configured extra tables (superadmin only). See "Configuring extra tables".
+- **Anonymize customer** — AVG/GDPR data scrub for a customer across customer, login, cart, order and sent email records, plus any host-configured extra tables (superadmin only by default). See "Anonymizing a customer".
 - **Transfer guest orders** — merge unassigned guest orders (matched by email) into a customer account.
 - **Edit customer email** — change a registered customer's email atomically across customer and auth identity, plus any host-configured extra tables (clears the cached Klaviyo id). See "Configuring extra tables".
 - **Order discount breakdown** — sidebar widget summarising the discount codes applied to an order, with amounts and percentages.
@@ -26,7 +26,9 @@ feature off:
   (see `src/api/middlewares.ts`).
 
 Flags are persisted by the bundled `webbers_settings` module (table `webbers_feature_flag`) and
-**default to ON** when no row exists, so the plugin is fully active out of the box. The canonical list
+**default to ON** when no row exists, so the plugin is fully active out of the box. A host that wants
+only part of the plugin sets its own defaults with the `features` option, for example
+`features: { reviews: false, notes: false }`. The settings page still overrules them. The canonical list
 of features lives in `src/feature-flags.ts` (shared by the server and admin builds).
 
 > Always-free is widget-only gating: disabling it hides the promotion switch, but the actual
@@ -51,7 +53,7 @@ npx medusa db:migrate
 | Always-free (`promotion_addition`) module + migration | `src/modules/promotion-addition` |
 | Price-list-ext (`price_list_ext`) module + migration | `src/modules/price-list-ext` |
 | Links (customer/order note, promotion always-free, price-list-ext) | `src/links` |
-| Workflows (note, always-free, price-list-ext, coupon codes) | `src/workflows` |
+| Workflows (anonymize customer, note, always-free, price-list-ext, coupon codes) | `src/workflows` |
 | Unique coupon codes (code generator, admin API) | `src/utils/coupon-codes.ts`, `src/api/admin/campaigns/[id]/coupon-codes` |
 | Admin widgets | `src/admin/widgets` |
 | Admin API routes | `src/api/admin` |
@@ -92,7 +94,7 @@ The plugin bundles a `custom_query` module exposing `PSQLQuery` / `PSQLTransacti
 > **Upgrading from ≤ 1.0.0:** earlier versions required the host app to register its own `custom_query` module. That copy must now be **removed** (both the module directory and its `medusa-config.ts` entry) — two modules with the same key cannot coexist. The bundled module is a drop-in replacement (same key, same API, no migration/table).
 
 > This plugin has **no dependency on any subscriptions package** (or any other domain module). The
-> anonymize / edit-email routines only touch `customer`, `cart` and `order` tables out of the box;
+> anonymize / edit-email routines only touch core Medusa tables out of the box;
 > any extra tables (e.g. `subscription`) are declared by the host via plugin options — see
 > "Configuring extra tables" below.
 
@@ -109,7 +111,7 @@ plugins: [
     resolve: '@webbers/webbers-medusa',
     options: {
       anonymize: {
-        // Domain for the generated anonymized email (anon+<ts>@<domain>). Default: anonymized.invalid
+        // Domain for the generated anonymized email (anon+<customer id>@<domain>). Default: anonymized.invalid
         emailDomain: 'example.com',
         // Tables with a customer-id column: set email columns to the anon email, null the rest.
         customerScopedTables: [
@@ -130,6 +132,67 @@ plugins: [
   },
 ]
 ```
+
+## Anonymizing a customer
+
+The routine covers every customer record on the same email address, guest and soft-deleted records
+included, in one database transaction:
+
+| Data | Result |
+| --- | --- |
+| Customer | Name, company, phone and metadata erased, email replaced. `metadata.anonymized_at` is set |
+| Customer and cart addresses | Erased |
+| Orders | Email replaced and addresses erased, unless `keepOrderData` is on |
+| Login | Deleted. A login shared with an admin user only loses the customer |
+| Sent emails (`notification`) | Deleted |
+| Payment account holder | Email and provider data erased |
+| Tables in `customerScopedTables` and `addressTables` | As configured |
+
+Product reviews, notes and order metadata are **not** touched.
+
+Extra `anonymize` options, next to the tables above:
+
+```ts
+anonymize: {
+  // Refuse while the customer still has rows with another status, e.g. a running subscription.
+  blockingTables: [
+    {
+      table: 'subscription',
+      closedStatuses: ['canceled'],
+      displayColumn: 'display_id',
+      label: 'subscription',
+      adminPath: '/subscription',
+    },
+  ],
+  // Keep the email and addresses on orders. Default: false
+  keepOrderData: true,
+  // Customer metadata keys that survive. Default: none
+  preserveCustomerMetadata: ['debtor_code'],
+  // Only admin users with metadata.superadmin, checked in the widget and the API. Default: true
+  requireSuperadmin: false,
+}
+```
+
+### Erasing data in other systems
+
+`anonymizeCustomerWorkflow` has a `beforeAnonymize` hook that runs while the email address still exists.
+Use it to delete the person from a newsletter tool. When the handler throws, nothing is erased and the
+admin user sees the message, so the anonymization can be started again.
+
+```ts
+import { anonymizeCustomerWorkflow } from '@webbers/webbers-medusa/workflows';
+
+anonymizeCustomerWorkflow.hooks.beforeAnonymize(async ({ email, customer_ids }, { container }) => {
+  // delete the profile of `email`
+});
+```
+
+With `keepOrderData` on, later events on a kept order still carry the real email address. Check
+`isAnonymizedCustomer(customer)` from `@webbers/webbers-medusa/anonymized-customer` before you send them
+to such a system again.
+
+> **Upgrading from ≤ 1.4.0:** the superadmin check used to be in the widget only, the API now enforces it.
+> The login, sent emails, company name and guest records on the same email address used to be left alone.
 
 ## Product reviews
 

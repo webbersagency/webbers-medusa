@@ -29,7 +29,7 @@ export const WEBBERS_FEATURES: WebbersFeatureDefinition[] = [
   {
     key: 'anonymizeCustomer',
     label: 'Anonymize customer',
-    description: 'AVG/GDPR data scrub action on the customer page (superadmin only).',
+    description: 'AVG/GDPR data scrub action on the customer page.',
   },
   {
     key: 'transferGuestOrders',

@@ -1,3 +1,5 @@
+import { WebbersFeatureKey } from './feature-flags';
+
 // Host-provided plugin options. Kept fully generic so the plugin has no knowledge of any specific
 // domain module (e.g. subscriptions). A host that owns extra customer-scoped tables declares them
 // here (via medusa-config.ts plugin options) and the customer anonymize / edit-email routines
@@ -40,8 +42,24 @@ export type AnonymizeAddressTable = {
   billingColumn?: string;
   /** FK column on the parent pointing at the shipping address. Default `shipping_address_id`. */
   shippingColumn?: string;
+  /** Email columns on the parent. Default: the `emailColumns` of the parent in `customerScopedTables`. */
+  parentEmailColumns?: string[];
   /** Columns to NULL out. Default `DEFAULT_ADDRESS_NULL_COLUMNS`. */
   nullColumns?: string[];
+};
+
+export type AnonymizeBlockingTable = {
+  table: string;
+  /** Column that scopes rows to the customer. Default `customer_id`. */
+  customerIdColumn?: string;
+  /** Default `status`. */
+  statusColumn?: string;
+  closedStatuses: string[];
+  /** Default `id`. */
+  displayColumn?: string;
+  /** Default: the table name. */
+  label?: string;
+  adminPath?: string;
 };
 
 /** A table whose email column should follow the customer email on edit-email. */
@@ -54,16 +72,26 @@ export type EmailSyncTable = {
 };
 
 export type WebbersMedusaOptions = {
+  /** Default state per feature, used until it is changed on the settings page. Default: everything on. */
+  features?: Partial<Record<WebbersFeatureKey, boolean>>;
   anonymize?: {
-    /** Domain used for the generated anonymized email (`anon+<ts>@<domain>`). Default `anonymized.invalid`. */
+    /** Domain used for the generated anonymized email (`anon+<customer id>@<domain>`). Default `anonymized.invalid`. */
     emailDomain?: string;
     customerScopedTables?: AnonymizeCustomerScopedTable[];
     addressTables?: AnonymizeAddressTable[];
+    blockingTables?: AnonymizeBlockingTable[];
+    /** Default `false`. */
+    keepOrderData?: boolean;
+    preserveCustomerMetadata?: string[];
+    /** Checks `metadata.superadmin` of the admin user. Default `true`. */
+    requireSuperadmin?: boolean;
   };
   editEmail?: {
     emailSyncTables?: EmailSyncTable[];
   };
 };
+
+type AnonymizeConfig = NonNullable<WebbersMedusaOptions['anonymize']>;
 
 export const DEFAULT_ADDRESS_NULL_COLUMNS = [
   'first_name',
@@ -74,6 +102,7 @@ export const DEFAULT_ADDRESS_NULL_COLUMNS = [
   'address_2',
   'city',
   'country_code',
+  'province',
   'postal_code',
   'metadata',
 ];
@@ -93,22 +122,47 @@ function ident(name: string): string {
   return name;
 }
 
+/** The person behind a customer: every customer record on the same email address, guests included. */
+export type AnonymizeSubject = {
+  customerIds: string[];
+  email: string | null;
+};
+
 /** Build the anonymized email address for a customer. */
-export function buildAnonEmail(domain: string | undefined, uniqueSuffix: string | number): string {
-  return `anon+${uniqueSuffix}@${domain ?? DEFAULT_ANON_EMAIL_DOMAIN}`;
+export function buildAnonEmail(domain: string | undefined, customerId: string): string {
+  return `anon+${customerId.toLowerCase()}@${domain ?? DEFAULT_ANON_EMAIL_DOMAIN}`;
 }
 
-/** `UPDATE <table> SET <emailCols>=?, <nullCols>=NULL WHERE <customerIdColumn> = ?` per configured table. */
+export function buildSubjectCondition(
+  { customerIds, email }: AnonymizeSubject,
+  customerIdColumn = 'customer_id',
+  emailColumns: string[] = []
+): Statement {
+  const conditions = [`"${ident(customerIdColumn)}" IN (${customerIds.map(() => '?').join(', ')})`];
+  const params: unknown[] = [...customerIds];
+
+  if (email) {
+    for (const column of emailColumns) {
+      conditions.push(`lower("${ident(column)}") = ?`);
+      params.push(email);
+    }
+  }
+
+  return { sql: `(${conditions.join(' OR ')})`, params };
+}
+
+const emailColumnsOf = (config: AnonymizeConfig, table: string) =>
+  config.customerScopedTables?.find(t => t.table === table)?.emailColumns;
+
+/** `UPDATE <table> SET <emailCols>=?, <nullCols>=NULL` for the rows of a person, per configured table. */
 export function buildCustomerScopedAnonymizeStatements(
   tables: AnonymizeCustomerScopedTable[] | undefined,
-  customerId: string,
+  subject: AnonymizeSubject,
   anonEmail: string
 ): Statement[] {
   const statements: Statement[] = [];
 
   for (const t of tables ?? []) {
-    const table = ident(t.table);
-    const customerIdColumn = ident(t.customerIdColumn ?? 'customer_id');
     const sets: string[] = [];
     const params: unknown[] = [];
 
@@ -122,46 +176,59 @@ export function buildCustomerScopedAnonymizeStatements(
 
     if (!sets.length) continue;
 
-    params.push(customerId);
+    const condition = buildSubjectCondition(subject, t.customerIdColumn, t.emailColumns);
     statements.push({
-      sql: `UPDATE "${table}" SET ${sets.join(', ')} WHERE ${customerIdColumn} = ?`,
-      params,
+      sql: `UPDATE "${ident(t.table)}" SET ${sets.join(', ')} WHERE ${condition.sql}`,
+      params: [...params, ...condition.params],
     });
   }
 
   return statements;
 }
 
-/** NULL out address rows referenced by a parent table's billing/shipping FKs for a customer. */
+/** NULL out address rows referenced by a parent table's billing/shipping FKs for a person. */
 export function buildAddressAnonymizeStatements(
-  tables: AnonymizeAddressTable[] | undefined,
-  customerId: string
+  config: AnonymizeConfig,
+  subject: AnonymizeSubject
 ): Statement[] {
-  const statements: Statement[] = [];
-
-  for (const t of tables ?? []) {
-    const addressTable = ident(t.addressTable);
+  return (config.addressTables ?? []).map(t => {
     const parentTable = ident(t.parentTable);
-    const customerIdColumn = ident(t.customerIdColumn ?? 'customer_id');
     const billingColumn = ident(t.billingColumn ?? 'billing_address_id');
     const shippingColumn = ident(t.shippingColumn ?? 'shipping_address_id');
-    const nullColumns = (t.nullColumns ?? DEFAULT_ADDRESS_NULL_COLUMNS).map(ident);
+    const sets = (t.nullColumns ?? DEFAULT_ADDRESS_NULL_COLUMNS).map(c => `${ident(c)} = NULL`).join(', ');
+    const parentEmailColumns = t.parentEmailColumns ?? emailColumnsOf(config, t.parentTable);
+    const condition = buildSubjectCondition(subject, t.customerIdColumn, parentEmailColumns);
 
-    const sets = nullColumns.map((c) => `${c} = NULL`).join(', ');
-
-    statements.push({
-      sql: `UPDATE "${addressTable}"
+    return {
+      sql: `UPDATE "${ident(t.addressTable)}"
        SET ${sets}
        WHERE id IN (
-           SELECT ${billingColumn} FROM "${parentTable}" WHERE ${customerIdColumn} = ? AND ${billingColumn} IS NOT NULL
+           SELECT ${billingColumn} FROM "${parentTable}" WHERE ${condition.sql} AND ${billingColumn} IS NOT NULL
            UNION
-           SELECT ${shippingColumn} FROM "${parentTable}" WHERE ${customerIdColumn} = ? AND ${shippingColumn} IS NOT NULL
+           SELECT ${shippingColumn} FROM "${parentTable}" WHERE ${condition.sql} AND ${shippingColumn} IS NOT NULL
        )`,
-      params: [customerId, customerId],
-    });
-  }
+      params: [...condition.params, ...condition.params],
+    };
+  });
+}
 
-  return statements;
+export function buildBlockingStatement(
+  config: AnonymizeConfig,
+  t: AnonymizeBlockingTable,
+  subject: AnonymizeSubject
+): Statement {
+  const condition = buildSubjectCondition(subject, t.customerIdColumn, emailColumnsOf(config, t.table));
+  const statusColumn = ident(t.statusColumn ?? 'status');
+  const isOpen = t.closedStatuses.length
+    ? `${statusColumn} NOT IN (${t.closedStatuses.map(() => '?').join(', ')})`
+    : 'TRUE';
+
+  return {
+    sql: `SELECT id, ${ident(t.displayColumn ?? 'id')} AS display_id FROM "${ident(t.table)}"
+     WHERE deleted_at IS NULL AND ${condition.sql} AND ${isOpen}
+     ORDER BY created_at`,
+    params: [...condition.params, ...t.closedStatuses],
+  };
 }
 
 /** `UPDATE <table> SET <emailColumn> = ? WHERE <customerIdColumn> = ?` per configured table. */

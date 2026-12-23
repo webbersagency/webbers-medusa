@@ -56,7 +56,7 @@ export default defineMiddlewares({
     // --- Anonymize customer ---
     {
       matcher: '/admin/customers/:id/anonymize',
-      methods: ['POST'] as MiddlewareVerb[],
+      methods: ['GET', 'POST'] as MiddlewareVerb[],
       middlewares: [featureGuard('anonymizeCustomer')],
     },
     // --- Transfer guest orders ---
