@@ -212,6 +212,23 @@ export function buildAddressAnonymizeStatements(
   });
 }
 
+// A cart that gets a new address leaves the old row behind, without a customer or email to find it by.
+export function buildUnusedAddressAnonymizeStatement(addressTable: string, parentTable: string): Statement {
+  const address = ident(addressTable);
+  const parent = ident(parentTable);
+  const sets = DEFAULT_ADDRESS_NULL_COLUMNS.map(c => `${c} = NULL`).join(', ');
+  const isFilled = DEFAULT_ADDRESS_NULL_COLUMNS.map(c => `${c} IS NOT NULL`).join(' OR ');
+
+  return {
+    sql: `UPDATE "${address}"
+     SET ${sets}
+     WHERE (${isFilled})
+       AND NOT EXISTS (SELECT 1 FROM "${parent}" WHERE "${parent}".billing_address_id = "${address}".id)
+       AND NOT EXISTS (SELECT 1 FROM "${parent}" WHERE "${parent}".shipping_address_id = "${address}".id)`,
+    params: [],
+  };
+}
+
 export function buildBlockingStatement(
   config: AnonymizeConfig,
   t: AnonymizeBlockingTable,

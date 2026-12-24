@@ -141,7 +141,8 @@ included, in one database transaction:
 | Data | Result |
 | --- | --- |
 | Customer | Name, company, phone and metadata erased, email replaced. `metadata.anonymized_at` is set |
-| Customer and cart addresses | Erased |
+| Customer and cart addresses | Erased, together with the old cart addresses of all customers that no cart uses anymore |
+| Cart metadata | Erased |
 | Orders | Email replaced and addresses erased, unless `keepOrderData` is on |
 | Login | Deleted. A login shared with an admin user only loses the customer |
 | Sent emails (`notification`) | Deleted |
