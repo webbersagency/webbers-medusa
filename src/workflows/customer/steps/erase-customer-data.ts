@@ -9,6 +9,7 @@ import {
   buildAnonEmail,
   buildCustomerScopedAnonymizeStatements,
   buildSubjectCondition,
+  buildUnusedAddressAnonymizeStatement,
 } from '../../../options';
 import { AnonymizationScope } from '../../../utils/customer-anonymization';
 
@@ -25,7 +26,7 @@ export const eraseCustomerDataStep = createStep(
 
     const coreTables = {
       customerScopedTables: [
-        { table: 'cart', emailColumns: ['email'] },
+        { table: 'cart', emailColumns: ['email'], nullColumns: ['metadata'] },
         ...(config.keepOrderData ? [] : [{ table: 'order', emailColumns: ['email'] }]),
       ],
       addressTables: [
@@ -41,6 +42,7 @@ export const eraseCustomerDataStep = createStep(
         ...buildAddressAnonymizeStatements(config, subject),
         ...buildCustomerScopedAnonymizeStatements(coreTables.customerScopedTables, subject, anonEmail),
         ...buildCustomerScopedAnonymizeStatements(config.customerScopedTables, subject, anonEmail),
+        buildUnusedAddressAnonymizeStatement('cart_address', 'cart'),
       ]) {
         await tx.execute(sql, params as any[]);
       }
